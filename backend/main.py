@@ -8,7 +8,6 @@ from sqlalchemy import select
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
 from fastapi import Request
-import re
 
 import secrets
 import string
@@ -17,7 +16,10 @@ from backend.db import SessionLocal
 from backend.models import URL, Base
 from backend.db import engine
 
-from datetime import datetime
+from datetime import datetime,timezone
+
+from urllib.parse import urlparse
+import re
 
 app = FastAPI()
 
@@ -49,7 +51,6 @@ def home():
 
 @app.post("/submit")
 def submit(url_input: URLInput , request: Request):
-    print("i got ",url_input.url)
     url = url_input.url
     preference = url_input.preference
     if preference == "":
@@ -66,8 +67,6 @@ def submit(url_input: URLInput , request: Request):
 
     if not url.startswith(("http://","https://")):
         url = "https://"+url
-
-    
 
     if not isURLValid(url):
         return {"message":"Invalid URL"}
@@ -102,21 +101,27 @@ def submit(url_input: URLInput , request: Request):
 
         else:
             result = db.execute(select(URL).where(URL.original_url == url)).scalar_one_or_none()
+            
             if result is not None:
                 return {"code": result.short_code, "url":str(request.base_url)+result.short_code}
-            while(True):
+            
+            while True:
                 code = generate_code(8)
 
-                collision = db.execute(select(URL).where(URL.short_code == preference)).scalar_one_or_none().original_url
+                collision = db.execute(select(URL).where(URL.short_code == code)).scalar_one_or_none()
 
                 if collision: continue
 
-                new_url = URL(original_url = url, short_code = preference)
-                db.insert(new_url)
+                new_url = URL(original_url = url, short_code = code)
+                db.add(new_url)
                 db.commit()
 
                 return {"code": code, "url":str(request.base_url)+code}
 
+    except IntegrityError:
+        db.rollback()
+        print(url,preference)
+        return {"message":"Code already exists"}
     finally:
         db.close()
 
@@ -124,9 +129,26 @@ def generate_code(length=8):
     return "".join(secrets.choice(BASE62) for _ in range(length))
 
 def isURLValid(url: str)->bool:
-    pattern  = r"https?://[^\s]+$"
-    return re.match(pattern, url) is not None
+    parsed = urlparse(url)
 
+    if parsed.scheme not in ("http","https"):
+        return False
+
+    if not parsed.netloc:
+        return False
+
+    host_name = parsed.hostname
+
+    if not host_name:
+        return False
+
+    if "." not in host_name:
+        return False
+
+    if re.search(r"\s",url):
+        return False
+
+    return True
 
 @app.get("/{code}/meta")
 def metadata(code: str):
@@ -152,7 +174,7 @@ def redirect(code:str):
     
     url = data.original_url
 
-    now = datetime.now()
+    now = datetime.now(timezone.utc)
 
     data.last_clicked_at = now
     data.click_count += 1
