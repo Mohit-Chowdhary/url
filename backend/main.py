@@ -7,7 +7,7 @@ from sqlalchemy import select, update
 
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
-from fastapi import Request
+from fastapi import Request, HTTPException
 
 import secrets
 import string
@@ -71,17 +71,26 @@ def submit(request: Request, url_input: URLInput):
     if preference is not None:
         len_pref = len(preference)
 
-        if len_pref>10 or len_pref<3:
-            return {"message": "Custom code must be between 3 and 10 characters"}
+        if len_pref > 8 or len_pref < 3:
+            raise HTTPException(
+                status_code=422,
+                detail="Custom code must be between 3 and 8 characters"
+            )
 
-        if not preference.isalnum():
-            return {"message": "Custom code must have only A-Z, a-z and 0-9"}
-
+        if not preference.isalnum() or not preference.isascii():
+            raise HTTPException(
+                status_code=422,
+                detail="Custom code must contain only A-Z, a-z and 0-9"
+            )
+    
     if not url.startswith(("http://","https://")):
         url = "https://"+url
 
     if not isURLValid(url):
-        return {"message":"Invalid URL"}
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid URL"
+        )
 
     db = SessionLocal()
     try:
@@ -89,14 +98,17 @@ def submit(request: Request, url_input: URLInput):
 
         if preference is not None:
             if preference in invalidCodes:
-                return {"message": "Cannot use this code as it serves as an endpoint"}
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cannot use this code as it serves as an endpoint"
+                )
             url_result = db.execute(select(URL).where(URL.original_url == url)).scalar_one_or_none()
 
             if url_result is not None:
-                existing = url_result.short_code
-                return {"message": f"This URL already has a shortcode", 
-                        "code" :existing, 
-                        "url":str(request.base_url)+existing}
+                raise HTTPException(
+                    status_code=409,
+                    detail="Shortcode already exists"
+                )
 
             code_result = db.execute(select(URL).where(URL.short_code == preference)).scalar_one_or_none()
 
@@ -109,7 +121,10 @@ def submit(request: Request, url_input: URLInput):
             #elif collision[0] == url:
                 #return {"code": preference, "url":url}
             else:
-                return {"message": "Retry preference, or leave blank"}
+                raise HTTPException(
+                    status_code=409,
+                    detail="Shortcode already exists"
+                )
 
         else:
             result = db.execute(select(URL).where(URL.original_url == url)).scalar_one_or_none()
@@ -132,8 +147,10 @@ def submit(request: Request, url_input: URLInput):
 
     except IntegrityError:
         db.rollback()
-        print(url,preference)
-        return {"message":"Code already exists"}
+        raise HTTPException(
+            status_code=409,
+            detail="Shortcode or URL already exists"
+        )
     finally:
         db.close()
 
@@ -164,7 +181,7 @@ def isURLValid(url: str)->bool:
 
 @app.get("/{code}/meta")
 @limiter.limit("30/minute")
-def metadata(code: str):
+def metadata(request: Request, code: str):
     db = SessionLocal()
     try:
         data = db.execute(select(URL)
@@ -172,7 +189,10 @@ def metadata(code: str):
             ).scalar_one_or_none()
 
         if data is None:
-            return {"message":"No link exists for this shortcode"}
+            raise HTTPException(
+                status_code=404,
+                detail="No link exists for this shortcode"
+            )
         return{"Original url": data.original_url,
             "Code": data.short_code, 
             "Created at": data.created_at, 
@@ -194,7 +214,10 @@ def redirect(code:str):
         url = result.scalar_one_or_none()
 
         if url is None:
-            return {"message": "No link exists for this shortcode"}
+            raise HTTPException(
+                status_code=404,
+                detail="No link exists for this shortcode"
+            )
 
         db.commit()
         return RedirectResponse(url,status_code=302)
