@@ -61,7 +61,7 @@ def home():
     return FileResponse("frontend/home.html")
 
 @app.post("/submit")
-@limiter.limit("5/minute")
+@limiter.limit("40/minute")
 def submit(request: Request, url_input: URLInput):
     url = url_input.url
     preference = url_input.preference
